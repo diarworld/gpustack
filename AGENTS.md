@@ -22,8 +22,8 @@ gpustack/
   config/         Config settings model — user-facing CLI flags / env / config file
   envs/           GPUSTACK_* operational tuning knobs, one module
   gateway/        Higress AI gateway integration, ext_auth, wasm plugins
-                     (the wasm plugins themselves live in the sibling
-                     gpustack-higress-plugin repo, branch rate-limiting)
+                     (the wasm plugins themselves live in the companion
+                     gpustack-higress-plugin repository)
   gpu_instances/  GPU Service: cloud GPU instances, their CRDs and controllers
   mixins/         ActiveRecordMixin, timestamp mixin
   policies/       scheduler worker_filters / scorers / candidate_selectors
@@ -102,11 +102,10 @@ Rules:
 
 ## Tests
 
-- Full-suite runs go to the cluster's Linux pod, not to a local shell. From Windows run
-  `gpustack-ops/deploy/test-k8s/run-tests.ps1` (see the ops runbook, "Запуск тестов
-  gpustack в кластере"). The run takes ~15 min and is the only baseline that counts: a
-  local full-suite run fails on CRLF in the log tests, the cp1251 locale in
-  `test_watch_entry_points`, and UI assets, so its red/green carries no signal.
+- The full-suite baseline runs on a Linux pod in the dev cluster via a runner kept
+  outside this repository (~15 min); it is the only verdict that counts. A local
+  full-suite run fails on CRLF in the log tests, the local locale, and UI assets,
+  so its red/green carries no signal — run targeted tests locally only.
 - `make test` (i.e. `uv run pytest`) is for quick targeted iteration on single test
   files while writing code (e.g. `uv run pytest tests/utils/test_search.py -q`). It is
   never a pass/fail verdict on the branch — before finishing, verify with the cluster
@@ -180,40 +179,16 @@ Rules:
 
 ## Ops
 
-Operational artifacts for the deployed clusters are kept **outside this repository**
-in the sibling `gpustack-ops\` repo, not here. All GPUStack repos share one workspace
-folder, `C:\Users\dmitry\Projects\gpustack\` (see the `AGENTS.md` at its root). This
-repo holds product source only; do not commit deployment material into it.
+Deployment and operational artifacts for the running clusters live in a private
+workspace outside this repository; the workspace-level `AGENTS.md` one directory
+up describes the layout, environment, and release pipeline. This repo holds
+product source only: no deployment manifests, environment paths, internal
+hostnames, or credentials — such material belongs in the ops workspace, never in
+commits here.
 
-```
-gpustack-ops/
-  gpustack-install-runbook.md   the Deckhouse install guide for this environment
-  deploy/          Helm values, server/worker/ingress manifests, model yamls
-  debug/           CDI and GPU-runtime debugging, image-mirroring jobs, ad-hoc pods
-  mirror/          image mirroring Jobs
-  secrets/         live secrets and DB dumps — never commit or log these
-```
-
-Rules:
-
-- `secrets/` holds real credentials (OIDC client secret, HuggingFace token,
-  `GPUSTACK_TOKEN`, OpenAPI keys) and a full database dump. Never read them into a
-  response, never echo them to a log, and never `git add` them. Rotate any secret that
-  leaked outside the repo.
-- `secrets/` and `deploy/helm-values.yaml` both embed the same OIDC secret; treat
-  `helm-values.yaml` as sensitive too.
-- Charts are released from this repo (packaged with the version stamped from the
-  placeholder) to the Artifactory Helm repo `helm-local-dataplatform`; the
-  `dataplatform` Helm repo is registered locally. See the runbook for the flow.
-- After implementing a feature, do not ask whether to build and deploy:
-  pushing the release branches and running the release pipeline is the
-  default, and the green gate barrier (full suite, visual check, smoke)
-  triggers the helm deploy on its own. Ask only when a gate is red, the
-  release carries a DB migration or a chart/secret change, a
-  gateway-plugin change (lane A2 builds the plugin image first), or the
-  user asked to hold off.
-- A `.gitignore` change is intentionally **not** tracked — protection comes from the
-  artifacts living outside the repo, not from ignore rules.
+The Helm chart ships from this repository: CI packages `charts/gpustack-chart/`
+with the version stamped from the placeholder in `Chart.yaml` (the operator
+dependency pin is asserted by `tests/charts/test_operator_version_pin.py`).
 
 ## Notes
 
