@@ -191,6 +191,64 @@ def test_single_group_by_adds_derived_metric_columns():
     assert "models_called" not in compound
 
 
+def test_user_attribute_columns_follow_the_user_dimension():
+    """Business Unit / Department / Profession describe the user the row
+    is attributed to, so they ride along with that dimension — and are
+    absent from a sheet that cannot name users (self scope drops it)."""
+    keys = export_column_keys(["date", "user"])
+    assert keys[4:7] == ["business_unit", "department", "profession"]
+    assert keys[3] == "user_deleted"
+
+    without_user = export_column_keys(["date", "api_key"])
+    assert not {"business_unit", "department", "profession"} & set(without_user)
+
+    headers = build_export_columns(["date", "user"])
+    assert headers[4:7] == ["Business Unit", "Department", "Profession"]
+
+
+def test_export_row_carries_user_attribute_values():
+    item = UsageBreakdownItem(
+        total_tokens=15,
+        api_requests=2,
+        business_unit="Офис ЛМ ТЕХ",
+        department="ПК Отдел разработки платформенных сервисов",
+        profession="директор направления",
+        user=UsageBreakdownDimension(
+            identity=UsageIdentity(
+                value=UsageIdentityValue(user_name="alice"),
+                current=UsageIdentityCurrent(user_id=7),
+            ),
+            label="alice",
+            deleted=False,
+        ),
+    )
+    keys = export_column_keys(["user"])
+    values = dict(zip(keys, export_row(item, ["user"])))
+
+    assert values["business_unit"] == "Офис ЛМ ТЕХ"
+    assert values["department"] == "ПК Отдел разработки платформенных сервисов"
+    assert values["profession"] == "директор направления"
+
+    # A user the attribute sync holds nothing for leaves the cells empty
+    # rather than asserting a fact about nothing.
+    bare = UsageBreakdownItem(
+        total_tokens=15,
+        api_requests=2,
+        user=UsageBreakdownDimension(
+            identity=UsageIdentity(
+                value=UsageIdentityValue(user_name="bob"),
+                current=UsageIdentityCurrent(user_id=8),
+            ),
+            label="bob",
+            deleted=False,
+        ),
+    )
+    values = dict(zip(keys, export_row(bare, ["user"])))
+    assert values["business_unit"] is None
+    assert values["department"] is None
+    assert values["profession"] is None
+
+
 def test_export_row_matches_column_order():
     item = UsageBreakdownItem(
         input_tokens=10,
@@ -299,6 +357,64 @@ async def test_multi_sheet_csv_is_zipped_with_stable_member_names():
     # Members are named by the stable key, not the localized display name, so
     # a consumer script survives a UI language change.
     assert archive.namelist() == ["by_route.csv", "by_user.csv"]
+
+
+@pytest.mark.asyncio
+async def test_user_attributes_are_resolved_once_and_written_to_the_file():
+    """The IdP attributes ride on the user dimension, batch-resolved on the
+    enrichment connection and cached — a ``["date", "user"]`` export repeats
+    every user on every date, and the lookup must not repeat with it."""
+    user = _admin()
+    rows = [
+        SimpleNamespace(
+            group_date=date(2026, 4, 1),
+            group_user_id=7,
+            group_user_name="alice",
+            total_tokens=100,
+            api_requests=1,
+        ),
+        SimpleNamespace(
+            group_date=date(2026, 4, 2),
+            group_user_id=7,
+            group_user_name="alice",
+            total_tokens=200,
+            api_requests=2,
+        ),
+    ]
+    session = _session(counts=[2], stream_rows=[rows])
+    request = UsageExportRequest(
+        start_date=date(2026, 4, 1),
+        end_date=date(2026, 4, 2),
+        group_by=["date", "user"],
+        format="csv",
+    )
+
+    resolved = []
+
+    async def _labels(session, user_ids):
+        resolved.extend(user_ids)
+        return {
+            7: {
+                "business_unit": "Офис ЛМ ТЕХ",
+                "department": "ПК Отдел разработки платформенных сервисов",
+                "profession": "директор направления",
+            }
+        }
+
+    # The response streams lazily — the body is drained only when collected,
+    # so the patch must still be active then: enrichment runs mid-stream, not
+    # during the endpoint call.
+    with patch.object(usage_routes, "bulk_user_attribute_labels", _labels):
+        response = await export_usage_breakdown(
+            session=session, user=user, ctx=_ctx_for(user), request=request
+        )
+        text = (await _collect(response)).decode("utf-8-sig")
+
+    header = text.splitlines()[0]
+    assert "Business Unit,Department,Profession" in header
+    assert "Офис ЛМ ТЕХ" in text
+    # One lookup for the whole export, despite the user appearing twice.
+    assert resolved == [7]
 
 
 @pytest.mark.asyncio

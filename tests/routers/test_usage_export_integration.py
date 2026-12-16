@@ -33,7 +33,11 @@ from gpustack.routes import usage as usage_routes
 from gpustack.schemas.api_keys import ApiKey
 from gpustack.schemas.model_routes import ModelRoute
 from gpustack.schemas.model_usage import ModelUsage
-from gpustack.schemas.principals import Principal, PrincipalType
+from gpustack.schemas.principals import (
+    Principal,
+    PrincipalMembership,
+    PrincipalType,
+)
 from gpustack.schemas.users import User
 from gpustack.server.deps import get_current_user, get_session, get_tenant_context
 
@@ -99,6 +103,8 @@ async def app_and_engine():
     async with engine.begin() as conn:
         await conn.run_sync(ModelUsage.__table__.create)
         await conn.run_sync(Principal.__table__.create)
+        # The user dimension's IdP attributes resolve through these.
+        await conn.run_sync(PrincipalMembership.__table__.create)
         # The route dimension checks entity existence against this table.
         await conn.run_sync(ModelRoute.__table__.create)
         # ...and the api_key dimension against this one. Left uncreated while
@@ -107,6 +113,33 @@ async def app_and_engine():
         await conn.run_sync(ApiKey.__table__.create)
 
     async with AsyncSession(engine) as seed:
+        # The attribute-derived groups the OIDC sync maintains, and user1's
+        # memberships in all three kinds — the raw material the Business
+        # Unit / Department / Profession columns read. user2 holds no
+        # membership, and user3's was soft-deleted, so their cells stay empty.
+        def _group(id, name, display):
+            return Principal(
+                id=id,
+                kind=PrincipalType.GROUP,
+                name=name,
+                display_name=display,
+                source="oidc-attrs",
+                is_admin=False,
+                is_active=True,
+                created_at=NOW,
+                updated_at=NOW,
+            )
+
+        def _membership(group_id, member_id, *, deleted=False):
+            return PrincipalMembership(
+                parent_principal_id=group_id,
+                member_principal_id=member_id,
+                source="oidc-attrs",
+                created_at=NOW,
+                updated_at=NOW,
+                deleted_at=NOW if deleted else None,
+            )
+
         seed.add_all(
             [
                 Principal(
@@ -133,6 +166,14 @@ async def app_and_engine():
                     created_at=NOW,
                     updated_at=NOW,
                 ),
+                _group(300, "store/офис-1", "Офис ЛМ ТЕХ"),
+                _group(301, "dept/713", "ПК Отдел разработки"),
+                _group(302, "title/инженер", "инженер"),
+                _membership(300, 1),
+                _membership(301, 1),
+                _membership(302, 1),
+                # Soft-deleted: resolved as if it never existed.
+                _membership(301, 3, deleted=True),
                 # 5 users × 3 days = 15 buckets grouped by (date, user); enough
                 # rows to cross the streaming chunk boundary once it is lowered.
                 *[
@@ -278,6 +319,52 @@ async def test_deleted_entity_is_flagged_not_suffixed(client):
     assert rows["user1"]["User Deleted"] == "False"
     assert rows["user2"]["User Deleted"] == "True"
     assert "[Deleted" not in response.content.decode("utf-8-sig")
+
+
+@pytest.mark.asyncio
+async def test_user_attribute_columns_come_from_the_attribute_groups(client):
+    """Business Unit / Department / Profession resolve through the OIDC
+    attribute-derived groups, ride the user dimension, and stay empty for
+    users the sync holds nothing for — including a soft-deleted membership."""
+    response = await client.post(
+        "/usage/breakdown/export", json={**RANGE, "group_by": ["date", "user"]}
+    )
+
+    rows = {r["User"]: r for r in _parse_csv(response.content)}
+    assert rows["user1"]["Business Unit"] == "Офис ЛМ ТЕХ"
+    assert rows["user1"]["Department"] == "ПК Отдел разработки"
+    assert rows["user1"]["Profession"] == "инженер"
+
+    # No membership, or a soft-deleted one: empty cells, not zeros.
+    for user in ("user2", "user3", "user4", "user5"):
+        assert rows[user]["Business Unit"] == ""
+        assert rows[user]["Department"] == ""
+        assert rows[user]["Profession"] == ""
+
+
+@pytest.mark.asyncio
+async def test_breakdown_json_and_export_agree_on_user_attributes(client):
+    """The preview renders from the JSON endpoint, the file from the export —
+    the user attributes have to agree, or the dialog shows one thing and the
+    download another."""
+    listed = await client.post(
+        "/usage/breakdown", json={**RANGE, "group_by": ["user"], "page": -1}
+    )
+    exported = await client.post(
+        "/usage/breakdown/export", json={**RANGE, "group_by": ["user"]}
+    )
+
+    assert listed.status_code == 200 and exported.status_code == 200
+    items = {i["user"]["label"]: i for i in listed.json()["items"]}
+    rows = {r["User"]: r for r in _parse_csv(exported.content)}
+
+    for user in ("user1", "user2"):
+        item, row = items[user], rows[user]
+        # ``response_model_exclude_none`` drops the keys for users the
+        # attribute sync holds nothing for — the file leaves the cells empty.
+        assert item.get("business_unit") == (row["Business Unit"] or None)
+        assert item.get("department") == (row["Department"] or None)
+        assert item.get("profession") == (row["Profession"] or None)
 
 
 @pytest.mark.asyncio

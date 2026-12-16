@@ -192,6 +192,11 @@ _SINGLE_GROUP_EXTRA_KEYS = {
 }
 
 
+# The calling user's IdP attributes, exported right after the user dimension
+# they describe. Same wire keys the users / rate-limit surfaces use.
+_USER_ATTRIBUTE_KEYS = ["business_unit", "department", "profession"]
+
+
 def _column_keys(
     group_by: Sequence[str], carries_organization: bool = False
 ) -> List[str]:
@@ -216,6 +221,12 @@ def _column_keys(
         if dimension == USAGE_GROUP_BY_ORGANIZATION:
             keys.append("organization_kind")
         keys.append(f"{dimension}_deleted")
+        # The user's IdP attributes describe the row the way the Org kind
+        # describes one: an attribute of the dimension, following it. Only
+        # with the dimension — a sheet that cannot name users must not be
+        # able to describe them either.
+        if dimension == USAGE_GROUP_BY_USER:
+            keys.extend(_USER_ATTRIBUTE_KEYS)
     # Grouping columns identify the row, so they come first; attribute columns
     # describe it and follow them. That is why the tenant lands here when it is
     # carried as an attribute but up in the block above when it IS the
@@ -316,6 +327,9 @@ def export_row(
         values[id_field] = flattened[id_field]
         values[name_field] = flattened[name_field]
         values[f"{dimension_key}_deleted"] = flattened["deleted"]
+        if dimension_key == USAGE_GROUP_BY_USER:
+            for key in _USER_ATTRIBUTE_KEYS:
+                values[key] = getattr(item, key, None)
         if dimension_key == USAGE_GROUP_BY_ORGANIZATION:
             identity = dimension.identity if dimension else None
             values["organization_kind"] = (

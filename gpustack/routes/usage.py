@@ -70,7 +70,10 @@ from gpustack.schemas.usage import (
 from gpustack.schemas.common import Pagination
 from gpustack.server.db import async_session
 from gpustack.server.deps import CurrentUserDep, SessionDep, TenantContextDep
-from gpustack.server.services import user_attribute_label_options
+from gpustack.server.services import (
+    bulk_user_attribute_labels,
+    user_attribute_label_options,
+)
 from gpustack.utils.export_delivery import (
     ExportSheetPlan,
     export_response,
@@ -1151,6 +1154,7 @@ def _build_breakdown_item(
     existing_ids_by_dim: Optional[Dict[str, set]] = None,
     org_info_by_id: Optional[Dict[int, tuple]] = None,
     carries_organization: bool = False,
+    user_attribute_labels: Optional[Dict[int, Dict[str, str]]] = None,
 ) -> UsageBreakdownItem:
     existing_ids_by_dim = existing_ids_by_dim or {}
     api_requests = int(getattr(row, USAGE_METRIC_API_REQUESTS, 0) or 0)
@@ -1170,6 +1174,13 @@ def _build_breakdown_item(
         breakdown_item.user = _row_dimension(
             USAGE_GROUP_BY_USER, row, existing_ids_by_dim.get(USAGE_GROUP_BY_USER)
         )
+        if user_attribute_labels:
+            user_id = getattr(row, "group_user_id", None)
+            labels = user_attribute_labels.get(user_id) if user_id is not None else None
+            if labels:
+                breakdown_item.business_unit = labels.get("business_unit")
+                breakdown_item.department = labels.get("department")
+                breakdown_item.profession = labels.get("profession")
     if USAGE_GROUP_BY_API_KEY in group_bys:
         breakdown_item.api_key = _row_dimension(
             USAGE_GROUP_BY_API_KEY,
@@ -1401,6 +1412,11 @@ class _IdentityCache:
         self.checked_by_dim: Dict[str, set] = {}
         self.org_info: Dict[int, tuple] = {}
         self.checked_orgs: set = set()
+        # The user dimension's IdP attribute labels, keyed by user id. A user
+        # with no attributes resolves to an empty map and is remembered as
+        # checked, so the miss is not re-queried either.
+        self.user_attr_labels: Dict[int, Dict[str, str]] = {}
+        self.checked_attr_users: set = set()
 
     @property
     def entities(self) -> int:
@@ -1449,6 +1465,25 @@ async def _resolve_identities(
                 await _organization_info_by_id(session, list(org_ids))
             )
             cache.checked_orgs |= org_ids
+
+    # The user dimension's IdP attributes (Business Unit / Department /
+    # Profession) — batch-resolved exactly like the entity lookups above, and
+    # cached per user for the whole export.
+    # The user dimension's IdP attributes (Business Unit / Department /
+    # Profession) — batch-resolved exactly like the entity lookups above, and
+    # cached per user for the whole export.
+    if USAGE_GROUP_BY_USER in group_by:
+        checked = cache.checked_attr_users
+        user_ids = {
+            user_id
+            for user_id in (getattr(row, "group_user_id", None) for row in rows)
+            if user_id is not None
+        } - checked
+        if user_ids:
+            cache.user_attr_labels.update(
+                await bulk_user_attribute_labels(session, list(user_ids))
+            )
+            checked |= user_ids
 
 
 async def _stream_export_rows(
@@ -1522,6 +1557,7 @@ async def _stream_export_rows(
                                 cache.existing_by_dim,
                                 cache.org_info,
                                 query.carries_organization,
+                                cache.user_attr_labels,
                             ),
                             group_by,
                             query.carries_organization,
@@ -1796,6 +1832,20 @@ async def get_usage_breakdown(
             [getattr(r, "group_organization_id", None) for r in item_rows],
         )
 
+    # The user dimension's IdP attributes (Business Unit / Department /
+    # Profession), so the JSON response carries the same values the export
+    # writes — the preview table renders from this response.
+    user_attribute_labels: Dict[int, Dict[str, str]] = {}
+    if USAGE_GROUP_BY_USER in request.group_by:
+        user_attribute_labels = await bulk_user_attribute_labels(
+            session,
+            [
+                user_id
+                for user_id in (getattr(r, "group_user_id", None) for r in item_rows)
+                if user_id is not None
+            ],
+        )
+
     return UsageBreakdownResponse(
         summary=_summary_from_row(summary_row),
         group_by=request.group_by,
@@ -1818,6 +1868,7 @@ async def get_usage_breakdown(
                 existing_ids_by_dim,
                 org_info_by_id,
                 query.carries_organization,
+                user_attribute_labels,
             )
             for row in item_rows
         ],

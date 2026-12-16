@@ -650,6 +650,8 @@ async def test_get_usage_breakdown_returns_multidimensional_export_rows_with_no_
             _mock_exec_result([12]),  # user 12 exists
             _mock_exec_result([11, 12]),  # routes 11 & 12 exist
             _mock_exec_result([34]),  # api_key 34 exists
+            # The user dimension's IdP attribute labels: none seeded.
+            _mock_exec_result([]),
         ]
     )
     user = User(id=1, name="admin", is_admin=True)
@@ -737,6 +739,8 @@ async def test_get_usage_breakdown_flags_deleted_user_by_live_existence():
             ),
             # _existing_principal_ids: only user 12 survives; 99 was deleted.
             _mock_exec_result([12]),
+            # The user dimension's IdP attribute labels: none seeded.
+            _mock_exec_result([]),
         ]
     )
     user = User(id=1, name="admin", is_admin=True)

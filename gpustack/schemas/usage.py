@@ -306,6 +306,13 @@ class UsageBreakdownItem(BaseModel):
     api_key: Optional[UsageBreakdownDimension] = None
     route: Optional[UsageBreakdownDimension] = None
     organization: Optional[UsageBreakdownDimension] = None
+    # The calling user's IdP attributes (Business Unit / Department /
+    # Profession), resolved for the user dimension. Populated only when the
+    # sheet groups by user — the dimension that is allowed to carry them —
+    # and left empty for accounts the attribute sync holds nothing for.
+    business_unit: Optional[str] = None
+    department: Optional[str] = None
+    profession: Optional[str] = None
     input_tokens: int = 0
     output_tokens: int = 0
     input_cached_tokens: int = 0
