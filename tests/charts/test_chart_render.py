@@ -201,7 +201,7 @@ class TestHigressPlugins:
         ][0]
         assert container["resources"] == {
             "requests": {"cpu": "1", "memory": "1Gi"},
-            "limits": {"cpu": "1", "memory": "2Gi"},
+            "limits": {"cpu": "2", "memory": "2Gi"},
         }
 
     def test_resources_follow_the_configured_values(self):

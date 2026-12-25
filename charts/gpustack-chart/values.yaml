@@ -309,7 +309,7 @@ higressPlugins:
       cpu: "1"
       memory: 1Gi
     limits:
-      cpu: "1"
+      cpu: "2"
       memory: 2Gi
   image:
     # Image repository including namespace (no registry); final reference is `{global.hub}/{repository}:{tag}`.
