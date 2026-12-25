@@ -176,6 +176,52 @@ class TestServerOnly:
         assert "registration-token" not in names(render(), "Secret")
 
 
+class TestHigressPlugins:
+    """The plugin server's pod resources are values-driven, not hard-coded.
+
+    When a gateway replica starts it downloads every wasm module it
+    references from the plugin server, one request per reference, all at
+    once, and the agent abandons a fetch after 15s without retrying. A
+    plugin server throttled below that burst leaves the gateway pod unready
+    until it is restarted, so the defaults carry the burst and the values
+    let an operator scale them with the gateway replica count.
+    """
+
+    def _deployment(self, docs: list[dict]) -> dict:
+        for doc in docs:
+            if doc["kind"] == "Deployment" and doc["metadata"]["name"].endswith(
+                "higress-plugins"
+            ):
+                return doc
+        pytest.fail("higress-plugins Deployment not rendered")
+
+    def test_defaults_cover_the_start_up_burst(self):
+        container = self._deployment(render())["spec"]["template"]["spec"][
+            "containers"
+        ][0]
+        assert container["resources"] == {
+            "requests": {"cpu": "1", "memory": "1Gi"},
+            "limits": {"cpu": "1", "memory": "2Gi"},
+        }
+
+    def test_resources_follow_the_configured_values(self):
+        docs = render(
+            "--set-string",
+            "higressPlugins.resources.requests.cpu=500m",
+            "--set-string",
+            "higressPlugins.resources.requests.memory=256Mi",
+            "--set-string",
+            "higressPlugins.resources.limits.cpu=4",
+            "--set-string",
+            "higressPlugins.resources.limits.memory=2Gi",
+        )
+        container = self._deployment(docs)["spec"]["template"]["spec"]["containers"][0]
+        assert container["resources"] == {
+            "requests": {"cpu": "500m", "memory": "256Mi"},
+            "limits": {"cpu": "4", "memory": "2Gi"},
+        }
+
+
 class TestServerAndWorker:
     def test_deploys_both_and_the_operator(self):
         docs = render("--set", "worker.enabled=true")
